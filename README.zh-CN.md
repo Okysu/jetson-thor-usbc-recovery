@@ -1,6 +1,6 @@
 # Jetson AGX Thor T5000 实测：无需拔线，让 J81 上的 RealSense D435i 重新枚举
 
-[English](README.md) · **实验性台架测试**
+[English](README.md) · [MIT 许可证](LICENSE) · **实验性台架测试**
 
 我们在一台 Jetson AGX Thor 开发套件上通过 CYPD8225 控制器关闭并重新启用 J81。相机全程保持连接。Linux 记录到断开事件，4.54 秒后开始以 SuperSpeed 重新枚举同一台 D435i。**这次测试开始时相机已在线。冷启动枚举失败后能否恢复，仍待验证。**
 

@@ -1,6 +1,6 @@
 # Jetson AGX Thor T5000: Re-enumerating a RealSense D435i on J81 without unplugging it
 
-[中文](README.zh-CN.md) · **Experimental bench procedure**
+[中文](README.zh-CN.md) · [MIT License](LICENSE) · **Experimental bench procedure**
 
 On one Jetson AGX Thor developer kit, we cycled the J81 USB-C port through the CYPD8225 controller. The camera stayed plugged in. Linux logged a disconnect and began enumerating the same D435i at SuperSpeed 4.54 seconds later. **The camera was online at the start of this test. We have yet to verify recovery after a failed cold boot.**
 

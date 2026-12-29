@@ -1,151 +1,47 @@
-# Jetson AGX Thor T5000: Re-enumerating a RealSense D435i on J81 without unplugging it
+# Jetson AGX Thor: recover a missing D435i on J81
 
-[中文](README.zh-CN.md) · [MIT License](LICENSE) · **Experimental bench procedure**
+[中文](README.zh-CN.md) · [MIT](LICENSE) · [Test records](docs/results.md)
 
-On one Jetson AGX Thor developer kit, we cycled the J81 USB-C port through the CYPD8225 controller. The camera stayed plugged in. Linux logged a disconnect and began enumerating the same D435i at SuperSpeed 4.54 seconds later. **The camera was online at the start of this test. We have yet to verify recovery after a failed cold boot.**
+On one setup, a RealSense D435i was absent from USB after startup. With the cable left in place, switching the recovery port from `device` to `none`, waiting three seconds and selecting `host` restored 5 Gbps enumeration in **three separate boots**, including one full power cycle. No PD register writes were needed. The sample is too small to estimate reliability.
 
-## 1. Why we tried this
+## Before running
 
-Our robots have enclosed camera cables. On some units, the camera occasionally disappears from `lsusb` after power-up. The [NVIDIA workaround for issue 5251623](https://docs.nvidia.com/jetson/archives/r39.2.2/ReleaseNotes/Jetson_Linux_Release_Notes_r39.2.2.pdf#page=7) calls for connecting the peripheral between the two role changes. With the camera already connected, our automated variation worked on some units but failed on others, even when the role read `host`.
+Use the AGX Thor developer kit host with a dedicated, directly connected D435i (`8086:0b3a`) on J81 (`2-2`). Keep the robot stationary and stop capture. Use independent DC power and a local console or Ethernet. Disconnect other hosts and critical USB peripherals. Do not run during flashing, USB networking or active data collection. The tool cannot identify a missing peripheral or verify the power source before switching roles.
 
-~~~bash
-# Earlier role-switch test only. This can disconnect USB gadget sessions.
-sudo sh -ec '
-role=/sys/class/usb_role/usb2-0-role-switch/role
-echo none > "$role"
-sleep 3
-echo host > "$role"
-sleep 5
-cat "$role"
-lsusb -t'
-~~~
-
-## 2. Hardware and scope
-
-We used the J81 recovery port in host mode, a directly connected D435i (`8086:0b3a`), XUSB firmware `90.05`, and CYPD8225 firmware `b0.15` in both slots. The board used independent 12 V DC power through the four-pin Micro-Fit connector. J82 was idle. We did not record the exact BSP version for this run.
-
-**Before any write**, stop capture, keep the robot stationary, disconnect critical peripherals and ensure independent power and local recovery access. Verify the carrier, I²C bus, address, firmware and port mapping. Never cycle a power input or force access to a driver-owned controller. This writes a shared mask and can interrupt devices. Keep other writers off the controller.
-
-## 3. Verify the J81 mapping
-
-A [community report on J82](https://forums.developer.nvidia.com/t/390314) led us to inspect the [Infineon HPI registers](https://infineon.github.io/hpi/html/group__group__hpis__enums.html). We used `i2ctransfer` from `i2c-tools`. These commands select a register and read its contents.
+Requires Bash, GNU coreutils, util-linux, usbutils and i2c-tools. Review [recovery.sh](recovery.sh) before using sudo. Start with a read-only snapshot. Redact serial numbers before sharing logs.
 
 ~~~bash
-sudo i2ctransfer -y 2 w2@0x08 0x18 0x00 r16  # FW1, FW2
-sudo i2ctransfer -y 2 w2@0x08 0x2c 0x00 r1   # enable mask
-sudo i2ctransfer -y 2 w2@0x08 0x0c 0x10 r2   # Port 1
-sudo i2ctransfer -y 2 w2@0x08 0x0c 0x20 r2   # Port 2
+git clone https://github.com/Okysu/jetson-thor-usbc-recovery.git
+cd jetson-thor-usbc-recovery
+sudo bash recovery.sh status
 ~~~
 
-During this initial mapping check only, we manually reconnected J81 while sampling every half second. Stop the loop with Ctrl+C.
+## First choice: one role cycle
 
 ~~~bash
-sudo bash -c '
-while true; do
-    date +%T
-    printf "Port 1: "; i2ctransfer -y 2 w2@0x08 0x0c 0x10 r2
-    printf "Port 2: "; i2ctransfer -y 2 w2@0x08 0x0c 0x20 r2
-    printf "Enable: "; i2ctransfer -y 2 w2@0x08 0x2c 0x00 r1
-    sleep 0.5
-done'
+sudo bash recovery.sh recover
 ~~~
 
-~~~text
-Time       Port 1      Port 2      Enable
-10:05:49   0x00 0x00   0x00 0x00   0x03
-10:05:50   0x00 0x00   0x85 0x30   0x03
-~~~
+To require a specific device, append `--serial NUMBER` using the numeric serial from a known-good connection. Without it, any matching D435i on this path qualifies.
 
-Only Port 2 changed. The second byte, `0x30`, represents 48 × 100 mV = 4.8 V. We measured no connector voltages directly. The [Linux CCG driver](https://github.com/torvalds/linux/blob/master/drivers/usb/typec/ucsi/ucsi_ccg.c#L60-L62) defines bits 0 and 1 of `0x002C` for ports 1 and 2. On this board, clearing bit 1 targets J81. We inferred the J82 mapping by elimination.
+The script checks the port before switching and again during the pause. It reads CYPD8225 status via I²C but writes only to the Linux role interface by default. It accepts the observed J81 readings `85 2f` or `85 30`, a single matching UDC in `default` or `not attached`, and a starting role of `device` or `host`. A device already present at reduced speed or with the wrong identity blocks cycling.
 
-## 4. Cycle J81 with the camera connected
+A directory at `/run/jetson-j81-role-attempt` reserves one attempt per boot, including failures. Choose the mode **before** starting. An opt-in retry after a role-only failure in the same boot is blocked. No service is installed.
 
-In terminal 1, watch for a disconnect and a new device on the same USB path.
+## Experimental fallback: bench only
+
+**Direct HPI writes can interrupt hardware.** First verify Port 2 maps to J81 by observing a manual reconnect with `sudo bash j81.sh monitor`. Leave J82 idle, remove USB disks, ensure local recovery access and exclude concurrent controller users. The following option authorizes a single PD cycle only if role recovery times out and no device was observed at the target. It never overrides a failed safety check.
 
 ~~~bash
-sudo dmesg -w | grep --line-buffered -iE 'usb|uvc'
+sudo bash recovery.sh recover --allow-pd-cycle
 ~~~
 
-In terminal 2, run the following only after verifying the mapping above. The key operation is `0x03 → 0x01 → 0x03`. This is a guarded revision of the bench script. We added firmware and disable-state checks after the test. The cleanup handler attempts to restore the original mask on exit. It cannot guarantee restoration after a power loss or I²C failure. Register readback alone does not confirm camera recovery.
+The fallback checks P4071/P3834, both b0.15 firmware tags, an unclaimed I²C address, idle J82, USB storage and the original mask. It writes `0x03 → 0x01 → 0x03` at `0x002C`, checking for detached status and reported 0 V. Restoration is best effort. Advisory locks cannot exclude unrelated software. Power loss, I²C failure or SIGKILL can leave the port disabled. An unexpected mask is never overwritten. If interrupted, inspect the role and mask locally.
 
-~~~bash
-sudo bash -s -- --cycle-verified-j81 <<'EOF'
-#!/usr/bin/env bash
-# Bench test for the verified J81 wiring only. No writes by default.
-set -euo pipefail
+The original [j81.sh](j81.sh) bench tool remains available for existing links. Its explicit cycle command bypasses role recovery and the per-boot limit. Do not automate it.
 
-read_hpi() { i2ctransfer -y 2 w2@0x08 "$@"; }
-mask() { read_hpi 0x2c 0x00 r1; }
-status() {
-    date +%T
-    printf 'Enable: '; mask
-    printf 'Port 1: '; read_hpi 0x0c 0x10 r2
-    printf 'Port 2: '; read_hpi 0x0c 0x20 r2
-}
-restore() {
-    i2ctransfer -y 2 w3@0x08 0x2c 0x00 0x03 || return 1
-    sleep 1
-    [[ $(mask) == 0x03 ]]
-}
-cleanup() {
-    local rc=$?
-    trap - EXIT
-    trap '' HUP INT TERM
-    if ! restore; then
-        echo 'Could not verify restoration. Check port state manually.' >&2
-        exit 2
-    fi
-    exit "$rc"
-}
-case "${1:-status}" in
-    status) read_hpi 0x18 0x00 r16; status; exit 0 ;;
-    monitor) while true; do status; sleep 0.5; done ;;
-    --cycle-verified-j81) ;;
-    *) echo "Usage: $0 [status|monitor|--cycle-verified-j81]" >&2; exit 2 ;;
-esac
-echo 'Bench test only. Confirm independent DC power, J81 mapping and idle peripherals.'
-[[ $(read_hpi 0x18 0x00 r16) == '0x55 0x01 0x00 0x37 0x62 0x6e 0xb0 0x15 0x55 0x01 0x00 0x37 0x62 0x6e 0xb0 0x15' ]] ||
-    { echo 'Unverified firmware. Aborting.' >&2; exit 1; }
-status
-[[ $(mask) == 0x03 ]] || { echo 'Expected 0x03. Aborting.' >&2; exit 1; }
-trap cleanup EXIT
-trap 'exit 130' INT TERM HUP
-i2ctransfer -y 2 w3@0x08 0x2c 0x00 0x01
-sleep 1
-status
-[[ $(mask) == 0x01 ]] || { echo 'Disable not confirmed.' >&2; exit 1; }
-sleep 2
-restore
-trap - EXIT INT TERM HUP
-sleep 5
-status
-lsusb -t
-echo 'Check the kernel log, camera speed and frame delivery before resuming capture.'
-EOF
-~~~
+## Results
 
-## 5. Observed results
+`ALREADY_OK`, `RECOVERED` and `RECOVERED_PD` mean that SuperSpeed and UVC were stable for three seconds. Check image and IMU delivery separately. A nonzero exit means stop and inspect. An unsuccessful attempt may leave the role at `host` or `none`. No reboot or automatic retry follows.
 
-We left the cable in place throughout this test. The following table is transcribed from register readbacks. Kernel log excerpts follow.
-
-~~~text
-Time       Enable  J81         Port 1      VBUS (J81)
-10:09:25   0x03    0x85 0x30   0x00 0x00   4.8 V
-10:09:26   0x01    0x00 0x00   0x00 0x00   0 V
-10:09:29   0x03    0x85 0x30   0x00 0x00   4.8 V
-10:09:34   0x03    0x85 0x30   0x00 0x00   4.8 V
-
-[ 4685.138616] usb 2-2: USB disconnect, device number 3
-[ 4685.140397] tegra-xusb a80aa10000.usb: WARN Set TR Deq Ptr cmd failed due to incorrect slot or ep state.
-[ 4685.146500] tegra-xusb a80aa10000.usb: WARN Set TR Deq Ptr cmd failed due to incorrect slot or ep state.
-[ 4689.679138] usb 2-2: new SuperSpeed USB device number 4 using tegra-xusb
-[ 4689.706235] usb 2-2: New USB device found, idVendor=8086, idProduct=0b3a, bcdDevice=50.f1
-~~~
-
-The 4.54 s interval includes the three-second pause. `lsusb -t` showed `uvcvideo` and `usbhid` at `5000M` on device 004. We did not time the first usable frame or verify IMU samples. We have yet to test repeated cycles, b0.16, J82 cycling or the effect on an active second port.
-
-## 6. Questions for NVIDIA and other users
-
-Does NVIDIA support this HPI operation on J81? Does it restart Type-C attachment detection? What command-completion check and minimum off time should we use? Are the two xHCI warnings expected? Is there a supported driver interface or firmware update for this use case?
-
-If you reproduce the cold-boot failure, please share the carrier revision, BSP, PD firmware, power source, port, before/after readings and whether frames resumed. Please redact device serial numbers.
+Run `bash tests/recovery.sh` without sudo for simulations. The integrated fallback has yet to be verified on a real failed boot.

@@ -32,6 +32,12 @@ case "${1:-status}" in
     *) echo "Usage: $0 [status|monitor|--cycle-verified-j81]" >&2; exit 2 ;;
 esac
 echo 'Bench test only. Confirm independent DC power, J81 mapping and idle peripherals.'
+exec 9</sys/class/usb_role/usb2-0-role-switch/role
+flock -n 9 || { echo 'J81 recovery already running'; exit 1; }
+exec 8</dev/i2c-2
+flock -n 8 || { echo 'I2C adapter locked'; exit 1; }
+[[ ! -L /sys/bus/i2c/devices/2-0008/driver ]] || exit 1
+[[ $(read_hpi 0x0c 0x10 r2) == '0x00 0x00' ]] || { echo 'J82 not idle'; exit 1; }
 [[ $(read_hpi 0x18 0x00 r16) == '0x55 0x01 0x00 0x37 0x62 0x6e 0xb0 0x15 0x55 0x01 0x00 0x37 0x62 0x6e 0xb0 0x15' ]] ||
     { echo 'Unverified firmware. Aborting.' >&2; exit 1; }
 status
